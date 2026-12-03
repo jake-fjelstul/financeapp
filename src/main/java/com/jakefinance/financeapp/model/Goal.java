@@ -9,7 +9,7 @@ import java.time.LocalDate;
 
 @Entity
 @Table(name = "goals")
-@JsonIgnoreProperties(ignoreUnknown = true) // Ignore unknown properties from JSON
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class Goal {
 
     @Id
@@ -20,18 +20,24 @@ public class Goal {
     private String text;
 
     @Column(columnDefinition = "TEXT")
-    private String steps; // JSON string of steps array
+    private String steps;
 
     private String timeframe;
 
+    private Double targetAmount;
+
+    private Double currentAmount = 0.0;
+
+    private LocalDate targetDate;
+
     @Column(nullable = false)
-    @JsonProperty(access = JsonProperty.Access.READ_ONLY) // Don't allow setting from JSON, only read
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private LocalDate createdAt;
 
     @Column(nullable = false)
     private Boolean completed = false;
 
-    @JsonProperty(access = JsonProperty.Access.READ_ONLY) // Don't allow setting from JSON, only read
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private LocalDate completedAt;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -56,6 +62,9 @@ public class Goal {
     public String getText() { return text; }
     public String getSteps() { return steps; }
     public String getTimeframe() { return timeframe; }
+    public Double getTargetAmount() { return targetAmount; }
+    public Double getCurrentAmount() { return currentAmount; }
+    public LocalDate getTargetDate() { return targetDate; }
     public LocalDate getCreatedAt() { return createdAt; }
     public Boolean getCompleted() { return completed; }
     public LocalDate getCompletedAt() { return completedAt; }
@@ -66,9 +75,11 @@ public class Goal {
     public void setText(String text) { this.text = text; }
     public void setSteps(String steps) { this.steps = steps; }
     public void setTimeframe(String timeframe) { this.timeframe = timeframe; }
+    public void setTargetAmount(Double targetAmount) { this.targetAmount = targetAmount; }
+    public void setCurrentAmount(Double currentAmount) { this.currentAmount = currentAmount; }
+    public void setTargetDate(LocalDate targetDate) { this.targetDate = targetDate; }
     public void setCreatedAt(LocalDate createdAt) { this.createdAt = createdAt; }
     public void setCompleted(Boolean completed) { this.completed = completed; }
     public void setCompletedAt(LocalDate completedAt) { this.completedAt = completedAt; }
     public void setUser(User user) { this.user = user; }
 }
-

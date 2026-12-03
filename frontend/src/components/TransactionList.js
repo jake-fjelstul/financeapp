@@ -10,10 +10,11 @@ function TransactionList() {
   const [transactions, setTransactions] = useState([]);
   const [newTransaction, setNewTransaction] = useState({
     account: '',
-    description: '',
+    title: '',
+    type: 'expense',
     amount: '',
     date: '',
-    categories: [],
+    category: '',
   });
 
   useEffect(() => {
@@ -47,10 +48,10 @@ function TransactionList() {
           <Col key={t.id}>
             <Card bg="dark" text="light" className="glass-card">
               <Card.Body>
-                <Card.Title>{t.description}</Card.Title>
+                <Card.Title>{t.title}</Card.Title>
                 <Card.Text>
                   <strong>Account:</strong> {t.account} <br />
-                  <strong>Amount:</strong> ${t.amount.toFixed(2)} <br />
+                  <strong>Amount:</strong> ${Number(t.amount || 0).toFixed(2)} <br />
                   <strong>Date:</strong> {t.date}
                 </Card.Text>
                 <Button variant="danger" onClick={() => handleDelete(t.id)}>Delete</Button>
@@ -66,10 +67,10 @@ function TransactionList() {
       <Form className="glass-card p-4 text-light" style={{ backgroundColor: 'rgba(255, 255, 255, 0.05)', borderRadius: '12px' }}>
         <Row className="mb-3">
           <Col><Form.Control placeholder="Account" value={newTransaction.account} onChange={(e) => setNewTransaction({ ...newTransaction, account: e.target.value })} /></Col>
-          <Col><Form.Control placeholder="Description" value={newTransaction.description} onChange={(e) => setNewTransaction({ ...newTransaction, description: e.target.value })} /></Col>
+          <Col><Form.Control placeholder="Title" value={newTransaction.title} onChange={(e) => setNewTransaction({ ...newTransaction, title: e.target.value })} /></Col>
         </Row>
         <Row className="mb-3">
-          <Col><Form.Control type="number" placeholder="Amount" value={newTransaction.amount} onChange={(e) => setNewTransaction({ ...newTransaction, amount: parseFloat(e.target.value) })} /></Col>
+          <Col><Form.Control type="number" placeholder="Amount" value={newTransaction.amount} onChange={(e) => setNewTransaction({ ...newTransaction, amount: parseFloat(e.target.value) || '' })} /></Col>
           <Col><Form.Control type="date" value={newTransaction.date} onChange={(e) => setNewTransaction({ ...newTransaction, date: e.target.value })} /></Col>
         </Row>
         <Button variant="success" onClick={handleAdd}>Add Transaction</Button>

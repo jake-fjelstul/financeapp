@@ -1,561 +1,685 @@
-import React, { useState, useEffect } from "react";
-import axios from "axios";
-import { Container, Row, Col, Card, Table } from "react-bootstrap";
-import { useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useMemo } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   BarChart,
   Bar,
-  LineChart,
-  Line,
-  PieChart,
-  Pie,
-  Cell,
-  Tooltip,
   XAxis,
   YAxis,
+  Tooltip,
   ResponsiveContainer,
-  ReferenceLine,
+  CartesianGrid,
 } from "recharts";
+import { ArrowRight, Repeat, Tag, X, ExternalLink, Plus } from "lucide-react";
+import { getAllTransactions } from "../api/transactions";
+import { getAccounts } from "../api/accounts";
+import { getAllBudgets, upsertBudget } from "../api/budgets";
+import { getRecommendations } from "../api/recommendations";
+import { useAuth } from "../context/UserContext";
+import { useTransactionDrawer } from "../context/TransactionDrawerContext";
+import { parseLocalDate, getYearMonthKey, formatLocalDate } from "../utils/dateUtils";
+import { loadBudgetsForUser } from "../utils/budgetStorage";
 
-const CustomTooltip = ({ active, payload, label }) => {
-  if (active && payload && payload.length) {
-    return (
-      <div style={{
-        background: "#1f2937",
-        color: "#f9fafb",
-        padding: "10px 14px",
-        borderRadius: "10px",
-        boxShadow: "0 4px 12px rgba(0, 0, 0, 0.3)"
-      }}>
-        <p className="mb-1 fw-bold">{payload[0].name}</p>
-        <p className="mb-0">${payload[0].value.toFixed(2)}</p>
+const CashflowTooltip = ({ active, payload, label }) => {
+  if (!active || !payload || !payload.length) return null;
+  return (
+    <div
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        border: "1px solid var(--border-strong)",
+        borderRadius: "8px",
+        padding: "10px 12px",
+        fontSize: "12.5px",
+        boxShadow: "var(--shadow-lg)",
+      }}
+    >
+      <div style={{ fontWeight: 600, marginBottom: "4px", color: "var(--text-primary)" }}>
+        {label}
       </div>
-    );
-  }
-  return null;
+      {payload.map((entry) => (
+        <div
+          key={entry.dataKey}
+          className="d-flex justify-content-between gap-3 tabular-nums"
+          style={{ color: entry.color }}
+        >
+          <span>{entry.name}:</span>
+          <span style={{ fontWeight: 600 }}>${Number(entry.value || 0).toFixed(2)}</span>
+        </div>
+      ))}
+    </div>
+  );
 };
 
 export default function Dashboard() {
-  const [transactions, setTransactions] = useState([]);
-  const [totalBalance, setTotalBalance] = useState(0);
-  const [totalExpenses, setTotalExpenses] = useState(0);
-  const [totalSavings, setTotalSavings] = useState(0);
-  const [categoryData, setCategoryData] = useState([]);
-  const [yearlyData, setYearlyData] = useState([]);
-  const [monthlySavings, setMonthlySavings] = useState([]);
-  const [budgetData, setBudgetData] = useState(null);
-  const currentYear = new Date().getFullYear();
-  const API_BASE_URL = process.env.REACT_APP_API_BASE_URL;
+  const { user } = useAuth();
+  const { openAddDrawer, openEditDrawer, dataVersion } = useTransactionDrawer();
   const navigate = useNavigate();
 
+  const [range, setRange] = useState("this_month");
+  const [transactions, setTransactions] = useState([]);
+  const [accounts, setAccounts] = useState([]);
+  const [budgets, setBudgets] = useState({});
+  const [deals, setDeals] = useState([]);
+  const [dealsDismissed, setDealsDismissed] = useState(
+    () => sessionStorage.getItem("deals_strip_dismissed") === "1"
+  );
+  const [loading, setLoading] = useState(true);
+
   useEffect(() => {
-    const fetchTransactions = async () => {
-      try {
-        const token = localStorage.getItem("token");
+    let cancelled = false;
+    setLoading(true);
 
-        const res = await axios.get(`${API_BASE_URL}/api/transactions`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
+    Promise.all([
+      getAllTransactions(),
+      getAccounts(),
+      getAllBudgets(),
+      getRecommendations(0, 2).catch(() => ({ data: { products: [] } })),
+    ])
+      .then(async ([txRes, accRes, budgetRes, recRes]) => {
+        if (cancelled) return;
+        setTransactions(txRes.data || []);
+        setAccounts(accRes.data || []);
+        setDeals(recRes.data?.products || []);
 
-        const data = res.data;
-        setTransactions(data);
-
-        let balance = 0;
-        let expenses = 0;
-        let income = 0;
-
-        const categoryMap = {};
-        const yearMap = {};
-        const monthlyMap = {};
-
-        const currentYear = new Date().getFullYear();
-
-        data.forEach((t) => {
-          const amount = parseFloat(t.amount);
-          const date = new Date(t.date);
-          const year = date.getFullYear();
-          const month = date.toLocaleString("default", { month: "short" });
-
-          if (t.type === "income") {
-            income += amount;
-            balance += amount;
-          } else if (t.type === "expense") {
-            expenses += amount;
-            balance -= amount;
-          }
-
-          if (year === currentYear) {
-            if (t.type === "expense") {
-              const cat = t.category || "Uncategorized";
-              categoryMap[cat] = (categoryMap[cat] || 0) + amount;
-            }
-
-            if (t.type === "income") {
-              monthlyMap[month] = (monthlyMap[month] || 0) + amount;
+        let dbBudgets = budgetRes.data || {};
+        // Auto-migrate legacy localStorage budgets once if DB is empty
+        if (Object.keys(dbBudgets).length === 0) {
+          const legacy = loadBudgetsForUser(user?.email);
+          const entries = Object.entries(legacy || {});
+          if (entries.length > 0) {
+            for (const [monthKey, val] of entries) {
+              if (/^\d{4}-\d{2}$/.test(monthKey)) {
+                try {
+                  const saved = await upsertBudget(monthKey, {
+                    expectedIncome: val.expectedIncome || 0,
+                    categories: val.categories || {},
+                  });
+                  dbBudgets[monthKey] = saved.data;
+                } catch {
+                  // Ignore migration errors for malformed legacy entries
+                }
+              }
             }
           }
-
-          yearMap[year] = (yearMap[year] || 0) + (t.type === "income" ? amount : -amount);
-        });
-
-        setTotalBalance(balance);
-        setTotalExpenses(expenses);
-        setTotalSavings(income);
-
-        setCategoryData(
-          Object.entries(categoryMap).map(([name, value]) => ({
-            name,
-            value: parseFloat(value.toFixed(2)),
-          }))
-        );
-        setYearlyData(Object.entries(yearMap).map(([year, value]) => ({ name: year, value })));
-        setMonthlySavings(Object.entries(monthlyMap).map(([month, value]) => ({ month, savings: value })));
-      } catch (err) {
-        console.error("Failed to fetch transactions:", err);
-      }
-    };
-
-    fetchTransactions();
-  }, []);
-
-  // Load and calculate current month budget
-  useEffect(() => {
-    const calculateCurrentMonthBudget = () => {
-      const savedBudgets = localStorage.getItem("budgets");
-      if (!savedBudgets) {
-        setBudgetData(null);
-        return;
-      }
-
-      const budgets = JSON.parse(savedBudgets);
-      const now = new Date();
-      const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-      const monthBudget = budgets[currentMonth];
-
-      if (!monthBudget) {
-        setBudgetData(null);
-        return;
-      }
-
-      // Get all unique categories from transactions
-      const categories = new Set();
-      transactions.forEach((t) => {
-        if (t.type === "expense" && t.category && t.category.trim()) {
-          categories.add(t.category.trim());
         }
+        if (!cancelled) setBudgets(dbBudgets);
+      })
+      .catch((err) => console.error("Failed to load overview data:", err))
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
 
-      // Get categories from budget
-      const budgetCategories = monthBudget.categories ? Object.keys(monthBudget.categories) : [];
-      const allCategories = Array.from(new Set([...budgetCategories, ...Array.from(categories)])).sort();
+    return () => {
+      cancelled = true;
+    };
+  }, [dataVersion, user?.email]);
 
-      // Calculate expected spending per category
-      const expectedIncome = monthBudget.expectedIncome || 0;
-      const categoryDetails = allCategories.map((cat) => {
-        const catData = monthBudget.categories?.[cat] || { value: 0, isPercentage: false };
-        let expected = 0;
-        if (catData.isPercentage) {
-          expected = (expectedIncome * catData.value) / 100;
-        } else {
-          expected = catData.value || 0;
-        }
+  const netWorth = useMemo(() => {
+    return accounts
+      .filter((a) => !a.archived)
+      .reduce((sum, a) => sum + (parseFloat(a.balance) || 0), 0);
+  }, [accounts]);
 
-        // Calculate actual spending for this category
-        let actual = 0;
-        transactions.forEach((t) => {
-          const date = new Date(t.date);
-          const transactionMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-          if (transactionMonth === currentMonth && t.type === "expense" && t.category?.trim() === cat) {
-            actual += parseFloat(t.amount || 0);
-          }
-        });
+  const filteredTransactions = useMemo(() => {
+    const now = new Date();
+    const startOfThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOf3Months = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+    const startOfYear = new Date(now.getFullYear(), 0, 1);
+
+    return transactions.filter((t) => {
+      if (range === "all_time") return true;
+      const d = parseLocalDate(t.date);
+      if (!d) return false;
+      if (range === "this_month") return d >= startOfThisMonth;
+      if (range === "last_3_months") return d >= startOf3Months;
+      if (range === "ytd") return d >= startOfYear;
+      return true;
+    });
+  }, [transactions, range]);
+
+  const kpis = useMemo(() => {
+    let income = 0;
+    let spending = 0;
+    filteredTransactions.forEach((t) => {
+      const amt = parseFloat(t.amount) || 0;
+      const type = (t.type || "").toLowerCase();
+      if (type === "income") income += amt;
+      else if (type === "expense") spending += amt;
+    });
+    const net = income - spending;
+    const savingsRate = income > 0 ? (net / income) * 100 : 0;
+    return { income, spending, net, savingsRate };
+  }, [filteredTransactions]);
+
+  const cashFlowSeries = useMemo(() => {
+    const buckets = {};
+    filteredTransactions.forEach((t) => {
+      const d = parseLocalDate(t.date);
+      if (!d) return;
+      const type = (t.type || "").toLowerCase();
+      if (type !== "income" && type !== "expense") return;
+
+      const key =
+        range === "all_time"
+          ? String(d.getFullYear())
+          : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+
+      if (!buckets[key]) {
+        buckets[key] = {
+          key,
+          label:
+            range === "all_time"
+              ? String(d.getFullYear())
+              : d.toLocaleString("default", { month: "short", year: "2-digit" }),
+          income: 0,
+          spending: 0,
+        };
+      }
+      const amt = parseFloat(t.amount) || 0;
+      if (type === "income") buckets[key].income += amt;
+      else buckets[key].spending += amt;
+    });
+
+    return Object.values(buckets)
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((b) => ({
+        ...b,
+        income: parseFloat(b.income.toFixed(2)),
+        spending: parseFloat(b.spending.toFixed(2)),
+      }));
+  }, [filteredTransactions, range]);
+
+  const topCategories = useMemo(() => {
+    const map = {};
+    let total = 0;
+    filteredTransactions.forEach((t) => {
+      if ((t.type || "").toLowerCase() !== "expense") return;
+      const cat = (t.category && t.category.trim()) || "Uncategorized";
+      const amt = parseFloat(t.amount) || 0;
+      map[cat] = (map[cat] || 0) + amt;
+      total += amt;
+    });
+    return Object.entries(map)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, 6)
+      .map(([name, value]) => ({
+        name,
+        value,
+        pct: total > 0 ? (value / total) * 100 : 0,
+      }));
+  }, [filteredTransactions]);
+
+  const currentMonthBudget = useMemo(() => {
+    const now = new Date();
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const b = budgets[monthKey];
+    if (!b || !b.categories) return null;
+
+    const expectedIncome = parseFloat(b.expectedIncome) || 0;
+    const items = Object.entries(b.categories)
+      .map(([cat, cfg]) => {
+        const val = parseFloat(cfg?.value) || 0;
+        const limit = cfg?.isPercentage ? (expectedIncome * val) / 100 : val;
+        const actual = transactions
+          .filter(
+            (t) =>
+              (t.type || "").toLowerCase() === "expense" &&
+              getYearMonthKey(t.date) === monthKey &&
+              ((t.category && t.category.trim()) || "Uncategorized") === cat
+          )
+          .reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
 
         return {
-          name: cat,
-          expected,
+          category: cat,
+          limit,
           actual,
-          isPercentage: catData.isPercentage,
-          value: catData.value,
+          ratio: limit > 0 ? (actual / limit) * 100 : actual > 0 ? 100 : 0,
         };
-      });
+      })
+      .filter((item) => item.limit > 0 || item.actual > 0)
+      .sort((a, b2) => b2.ratio - a.ratio)
+      .slice(0, 5);
 
-      // Calculate totals
-      const expectedSpent = categoryDetails.reduce((sum, cat) => sum + cat.expected, 0);
-      const actualSpent = categoryDetails.reduce((sum, cat) => sum + cat.actual, 0);
+    return { monthKey, items };
+  }, [budgets, transactions]);
 
-      // Calculate actual income for current month
-      let actualIncome = 0;
-      transactions.forEach((t) => {
-        const date = new Date(t.date);
-        const transactionMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-        if (transactionMonth === currentMonth && t.type === "income") {
-          actualIncome += parseFloat(t.amount || 0);
-        }
-      });
-
-      const expectedSaved = expectedIncome - expectedSpent;
-      const actualSaved = actualIncome - actualSpent;
-
-      setBudgetData({
-        expectedIncome,
-        expectedSpent,
-        actualSpent,
-        actualIncome,
-        expectedSaved,
-        actualSaved,
-        monthName: now.toLocaleString("default", { month: "long", year: "numeric" }),
-        categories: categoryDetails,
-      });
-    };
-
-    calculateCurrentMonthBudget();
+  const recentTransactions = useMemo(() => {
+    return [...transactions]
+      .sort((a, b) => (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0))
+      .slice(0, 6);
   }, [transactions]);
 
-  const pieColors = ["#0d6efd", "#6610f2", "#198754", "#eab308", "#f97316", "#ec4899"];
-  const barColors = ["#60a5fa", "#4ade80", "#f472b6"];
+  const recurringItems = useMemo(() => {
+    return transactions
+      .filter((t) => t.isRecurring)
+      .sort((a, b) => (parseFloat(b.amount) || 0) - (parseFloat(a.amount) || 0))
+      .slice(0, 5);
+  }, [transactions]);
 
-  const cardStyle = {
-    background: "radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03))",
-    backdropFilter: "blur(30px)",
-    WebkitBackdropFilter: "blur(30px)",
-    borderRadius: "2rem",
-    border: "1px solid rgba(255, 255, 255, 0.15)",
-    boxShadow: "0 10px 40px rgba(0, 0, 0, 0.6)",
-    color: "#fff",
-    padding: "1.5rem",
-    cursor: "pointer",
-    transition: "transform 0.2s, box-shadow 0.2s",
-  };
-
-  const handleCardClick = () => {
-    navigate("/accounts");
-  };
-
-  const handleCardHover = (e, isEntering) => {
-    if (isEntering) {
-      e.currentTarget.style.transform = "translateY(-4px)";
-      e.currentTarget.style.boxShadow = "0 15px 50px rgba(0, 0, 0, 0.7)";
-    } else {
-      e.currentTarget.style.transform = "translateY(0)";
-      e.currentTarget.style.boxShadow = "0 10px 40px rgba(0, 0, 0, 0.6)";
-    }
-  };
+  const rangeLabels = [
+    { id: "this_month", label: "This Month" },
+    { id: "last_3_months", label: "3 Months" },
+    { id: "ytd", label: "YTD" },
+    { id: "all_time", label: "All Time" },
+  ];
 
   return (
-    <div className="container py-4" style={{ minHeight: "100vh" }}>
-      <Container fluid style={{ minHeight: "100vh", color: "white", paddingTop: "2rem" }}>
-        <h1 className="mb-5 text-center">Dashboard Overview</h1>
+    <div>
+      {/* Header + Time Range Selector */}
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
+        <div>
+          <div className="ed-section-label mb-1">Overview</div>
+          <h1 style={{ fontSize: "24px", fontWeight: 700, margin: 0 }}>Financial Snapshot</h1>
+        </div>
 
-        {/* Totals */}
-        <Row className="mb-4 align-items-center">
-          <Col md={4} className="mb-4 mb-md-0 d-flex">
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4 text-center w-100"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
+        <div className="ed-segmented">
+          {rangeLabels.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`ed-segmented-btn ${range === item.id ? "active" : ""}`}
+              onClick={() => setRange(item.id)}
             >
-              <Card.Body>
-                <Card.Title>Total Expenses</Card.Title>
-                <Card.Text className="fs-3 text-center">${totalExpenses.toFixed(2)}</Card.Text>
-              </Card.Body>
-            </Card>
-          </Col>
-          <Col md={4} className="mb-4 mb-md-0 d-flex">
-            <Card 
-              style={{...cardStyle, minHeight: "140px"}} 
-              text="light" 
-              className="glass-card rounded-4 text-center w-100"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
-            >
-              <Card.Body style={{ display: "flex", flexDirection: "column", justifyContent: "center", minHeight: "140px" }}>
-                <Card.Title>Total Balance</Card.Title>
-                <Card.Text className="fs-1 text-center">${totalBalance.toFixed(2)}</Card.Text>
-              </Card.Body>
-            </Card>
-          </Col>
-          <Col md={4} className="d-flex">
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4 text-center w-100"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
-            >
-              <Card.Body>
-                <Card.Title>Total Income</Card.Title>
-                <Card.Text className="fs-3 text-center">${totalSavings.toFixed(2)}</Card.Text>
-              </Card.Body>
-            </Card>
-          </Col>
-        </Row>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
-        {/* Charts */}
-        <Row className="mb-4">
-          <Col md={6}>
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4 mb-4 mb-md-0"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
+      {/* KPI Row */}
+      <div className="row g-3 mb-4">
+        {[
+          {
+            label: "Net Worth",
+            value: `$${netWorth.toFixed(2)}`,
+            sub: `${accounts.filter((a) => !a.archived).length} active accounts`,
+            onClick: () => navigate("/accounts"),
+          },
+          {
+            label: "Income",
+            value: `$${kpis.income.toFixed(2)}`,
+            color: "var(--positive)",
+            sub: rangeLabels.find((r) => r.id === range)?.label,
+            onClick: () => navigate("/transactions"),
+          },
+          {
+            label: "Spending",
+            value: `$${kpis.spending.toFixed(2)}`,
+            color: "var(--negative)",
+            sub: rangeLabels.find((r) => r.id === range)?.label,
+            onClick: () => navigate("/transactions"),
+          },
+          {
+            label: "Savings Rate",
+            value: `${kpis.savingsRate.toFixed(1)}%`,
+            color: kpis.net >= 0 ? "var(--positive)" : "var(--negative)",
+            sub: `Net ${kpis.net >= 0 ? "+" : "-"}$${Math.abs(kpis.net).toFixed(2)}`,
+            onClick: () => navigate("/planning"),
+          },
+        ].map((kpi) => (
+          <div key={kpi.label} className="col-6 col-lg-3">
+            <div
+              className="ed-card ed-card-hover p-3 h-100"
+              onClick={kpi.onClick}
+              style={{ cursor: "pointer" }}
             >
-              <Card.Body>
-                <Card.Title>Yearly Balance </Card.Title>
-                {yearlyData.length > 0 ? (
-                  <ResponsiveContainer width="100%" height={250}>
-                    <BarChart data={yearlyData}>
-                      <XAxis dataKey="name" stroke="#ccc" />
-                      <YAxis stroke="#ccc" />
-                      <Tooltip content={<CustomTooltip />} />
-                      {yearlyData.some(item => item.value < 0) && (
-                        <ReferenceLine 
-                          y={0} 
-                          stroke="#ccc" 
-                          strokeDasharray="5 5" 
-                          strokeWidth={1.5}
+              <div className="ed-section-label mb-2">{kpi.label}</div>
+              <div
+                className="tabular-nums"
+                style={{
+                  fontSize: "24px",
+                  fontWeight: 700,
+                  letterSpacing: "-0.02em",
+                  color: kpi.color || "var(--text-primary)",
+                }}
+              >
+                {kpi.value}
+              </div>
+              <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "4px" }}>
+                {kpi.sub}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Cash Flow + Category Breakdown */}
+      <div className="row g-3 mb-4">
+        <div className="col-lg-7">
+          <div className="ed-card p-3 p-md-4 h-100">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <div className="ed-section-label">Cash Flow</div>
+                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "2px 0 0" }}>
+                  Income vs. Spending
+                </h2>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="py-5 text-center" style={{ color: "var(--text-muted)", fontSize: "13px" }}>
+                Loading chart...
+              </div>
+            ) : cashFlowSeries.length > 0 ? (
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={cashFlowSeries} barGap={4}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+                  <XAxis dataKey="label" stroke="var(--text-muted)" fontSize={12} tickLine={false} axisLine={false} />
+                  <YAxis stroke="var(--text-muted)" fontSize={12} tickLine={false} axisLine={false} />
+                  <Tooltip content={<CashflowTooltip />} />
+                  <Bar dataKey="income" name="Income" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="spending" name="Spending" fill="#f87171" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="py-5 text-center" style={{ color: "var(--text-muted)", fontSize: "13.5px" }}>
+                No income or expense data in this range.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="col-lg-5">
+          <div className="ed-card p-3 p-md-4 h-100">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <div className="ed-section-label">Breakdown</div>
+                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "2px 0 0" }}>
+                  Top Spending Categories
+                </h2>
+              </div>
+              <Link to="/transactions" className="ed-btn ed-btn-ghost ed-btn-sm">
+                View all
+              </Link>
+            </div>
+
+            {topCategories.length > 0 ? (
+              <div className="d-flex flex-column gap-3">
+                {topCategories.map((cat) => (
+                  <div key={cat.name}>
+                    <div className="d-flex justify-content-between align-items-center mb-1" style={{ fontSize: "13px" }}>
+                      <span style={{ fontWeight: 500 }}>{cat.name}</span>
+                      <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                        ${cat.value.toFixed(2)}{" "}
+                        <span style={{ color: "var(--text-muted)" }}>({cat.pct.toFixed(0)}%)</span>
+                      </span>
+                    </div>
+                    <div className="ed-progress-track">
+                      <div
+                        className="ed-progress-fill"
+                        style={{
+                          width: `${Math.min(100, cat.pct)}%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="py-5 text-center" style={{ color: "var(--text-muted)", fontSize: "13.5px" }}>
+                No expenses recorded for this period.
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Budgets + Recent Transactions + Recurring Bills */}
+      <div className="row g-3 mb-4">
+        <div className="col-lg-4">
+          <div className="ed-card p-3 p-md-4 h-100">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <div className="ed-section-label">This Month</div>
+                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "2px 0 0" }}>
+                  Budget Progress
+                </h2>
+              </div>
+              <Link to="/planning" className="ed-btn ed-btn-ghost ed-btn-sm">
+                Manage
+              </Link>
+            </div>
+
+            {currentMonthBudget && currentMonthBudget.items.length > 0 ? (
+              <div className="d-flex flex-column gap-3">
+                {currentMonthBudget.items.map((item) => {
+                  const over = item.limit > 0 && item.actual > item.limit;
+                  const near = !over && item.ratio >= 85;
+                  const barColor = over
+                    ? "var(--negative)"
+                    : near
+                    ? "var(--warning)"
+                    : "var(--accent)";
+
+                  return (
+                    <div key={item.category}>
+                      <div className="d-flex justify-content-between mb-1" style={{ fontSize: "13px" }}>
+                        <span style={{ fontWeight: 500 }}>{item.category}</span>
+                        <span className="tabular-nums" style={{ color: over ? "var(--negative)" : "var(--text-secondary)" }}>
+                          ${item.actual.toFixed(0)} / ${item.limit.toFixed(0)}
+                        </span>
+                      </div>
+                      <div className="ed-progress-track">
+                        <div
+                          className="ed-progress-fill"
+                          style={{
+                            width: `${Math.min(100, item.ratio)}%`,
+                            backgroundColor: barColor,
+                          }}
                         />
-                      )}
-                      <Bar dataKey="value" radius={[4, 4, 0, 0]}>
-                        {yearlyData.map((_, index) => (
-                          <Cell key={index} fill={barColors[index % barColors.length]} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <p className="text-center mt-4">No yearly data available.</p>
-                )}
-              </Card.Body>
-            </Card>
-          </Col>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-4 text-center">
+                <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "12px" }}>
+                  No monthly budget limits set yet.
+                </p>
+                <Link to="/planning" className="ed-btn ed-btn-sm">
+                  Set monthly budget
+                </Link>
+              </div>
+            )}
+          </div>
+        </div>
 
-          <Col md={6}>
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
-            >
-              <Card.Body>
-                <Card.Title>Monthly Savings ({currentYear})</Card.Title>
-                {monthlySavings.length > 0 ? (
-                  <ResponsiveContainer width="100%" height={250}>
-                    <LineChart data={monthlySavings}>
-                      <XAxis dataKey="month" stroke="#ccc" />
-                      <YAxis stroke="#ccc" />
-                      <Tooltip content={<CustomTooltip />} />
-                      <Line type="monotone" dataKey="savings" stroke="#4ade80" strokeWidth={2} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <p className="text-center mt-4">No monthly income data yet.</p>
-                )}
-              </Card.Body>
-            </Card>
-          </Col>
-        </Row>
+        <div className="col-lg-5">
+          <div className="ed-card p-3 p-md-4 h-100">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <div className="ed-section-label">Activity</div>
+                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "2px 0 0" }}>
+                  Recent Transactions
+                </h2>
+              </div>
+              <div className="d-flex gap-1">
+                <button
+                  type="button"
+                  className="ed-btn ed-btn-ghost ed-btn-sm"
+                  onClick={() => openAddDrawer()}
+                >
+                  <Plus size={13} />
+                  New
+                </button>
+                <Link to="/transactions" className="ed-btn ed-btn-ghost ed-btn-sm">
+                  All
+                </Link>
+              </div>
+            </div>
 
-        <Row className="mt-4">
-          <Col md={6} className="mb-4 mb-md-0">
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4"
-              onClick={handleCardClick}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
-            >
-              <Card.Body>
-                <Card.Title>Spending by Category</Card.Title>
-                {categoryData.length > 0 ? (
-                  <ResponsiveContainer width="100%" height={250}>
-                    <PieChart>
-                      <Pie
-                        data={categoryData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={80}
-                        label
-                      >
-                        {categoryData.map((_, index) => (
-                          <Cell key={index} fill={pieColors[index % pieColors.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<CustomTooltip />} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <p className="text-center mt-4">No category breakdown yet.</p>
-                )}
-              </Card.Body>
-            </Card>
-          </Col>
-          <Col md={6}>
-            <Card 
-              style={cardStyle} 
-              text="light" 
-              className="glass-card rounded-4"
-              onClick={() => navigate("/planning")}
-              onMouseEnter={(e) => handleCardHover(e, true)}
-              onMouseLeave={(e) => handleCardHover(e, false)}
-            >
-              <Card.Body>
-                <Card.Title>Current Monthly Budget</Card.Title>
-                {budgetData ? (
-                  <div style={{ height: "250px", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <style>{`
-                      .dashboard-budget-table {
-                        --bs-table-bg: rgba(255, 255, 255, 0.05) !important;
-                        --bs-table-color: white !important;
-                        --bs-table-border-color: rgba(255, 255, 255, 0.2) !important;
-                        --bs-table-hover-bg: rgba(255, 255, 255, 0.1) !important;
-                        --bs-table-hover-color: white !important;
-                        background-color: rgba(255, 255, 255, 0.05) !important;
-                        color: white !important;
-                      }
-                      .dashboard-budget-table > :not(caption) > * > * {
-                        background-color: transparent !important;
-                        color: white !important;
-                        border-color: rgba(255, 255, 255, 0.2) !important;
-                      }
-                      .dashboard-budget-table > tbody > tr {
-                        background-color: transparent !important;
-                        color: white !important;
-                      }
-                      .dashboard-budget-table > tbody > tr:hover {
-                        background-color: rgba(255, 255, 255, 0.08) !important;
-                        color: white !important;
-                      }
-                      .dashboard-budget-table > tbody > tr > td {
-                        background-color: transparent !important;
-                        color: white !important;
-                        border-color: rgba(255, 255, 255, 0.2) !important;
-                      }
-                    `}</style>
-                    <Table 
-                      responsive 
-                      bordered 
-                      hover 
-                      className="text-light dashboard-budget-table" 
-                      style={{ 
-                        background: "rgba(255, 255, 255, 0.05)",
-                        borderRadius: "1rem",
-                        overflow: "hidden",
-                        borderCollapse: "separate",
-                        borderSpacing: 0,
-                        color: "white",
-                        border: "2px solid rgba(255, 255, 255, 0.2)",
-                        fontSize: "1rem",
-                        width: "100%"
+            {recentTransactions.length > 0 ? (
+              <div>
+                {recentTransactions.map((t) => {
+                  const type = (t.type || "").toLowerCase();
+                  const amtColor =
+                    type === "expense"
+                      ? "var(--negative)"
+                      : type === "income"
+                      ? "var(--positive)"
+                      : "var(--info)";
+                  const prefix = type === "expense" ? "-" : type === "income" ? "+" : "";
+
+                  return (
+                    <div
+                      key={t.id}
+                      onClick={() => openEditDrawer(t)}
+                      className="d-flex justify-content-between align-items-center py-2 px-1 rounded"
+                      style={{
+                        borderBottom: "1px solid var(--border-subtle)",
+                        cursor: "pointer",
+                        fontSize: "13px",
                       }}
                     >
-                      <tbody>
-                        <tr style={{ 
-                          background: "rgba(255, 255, 255, 0.05)", 
-                          fontWeight: "bold",
-                          borderTop: "2px solid rgba(255, 255, 255, 0.2)"
-                        }}>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderLeft: "none",
-                            borderRight: "1px solid rgba(255, 255, 255, 0.2)",
-                            padding: "1rem"
-                          }}>Expected Income</td>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderRight: "none",
-                            color: "#4ade80",
-                            padding: "1rem"
-                          }}>
-                            ${budgetData.expectedIncome.toFixed(2)}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderLeft: "none",
-                            borderRight: "1px solid rgba(255, 255, 255, 0.2)",
-                            padding: "1rem"
-                          }}>Expected Spending</td>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderRight: "none",
-                            color: "#f87171",
-                            padding: "1rem"
-                          }}>
-                            ${budgetData.expectedSpent.toFixed(2)}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderLeft: "none",
-                            borderRight: "1px solid rgba(255, 255, 255, 0.2)",
-                            padding: "1rem"
-                          }}>Actual Spending</td>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderRight: "none",
-                            color: "#f87171",
-                            padding: "1rem"
-                          }}>
-                            ${budgetData.actualSpent.toFixed(2)}
-                          </td>
-                        </tr>
-                        <tr 
-                          style={{ 
-                            background: "rgba(255, 255, 255, 0.1)", 
-                            fontWeight: "bold",
-                            borderTop: "2px solid rgba(255, 255, 255, 0.2)",
-                            borderBottom: "none"
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontWeight: 500,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
                           }}
                         >
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderLeft: "none",
-                            borderRight: "1px solid rgba(255, 255, 255, 0.2)",
-                            borderBottom: "none",
-                            padding: "1rem",
-                            background: "rgba(255, 255, 255, 0.1) !important"
-                          }}>Saved</td>
-                          <td style={{ 
-                            borderColor: "rgba(255, 255, 255, 0.2)",
-                            borderRight: "none",
-                            borderBottom: "none",
-                            color: budgetData.actualSaved >= 0 ? "#4ade80" : "#f87171",
-                            padding: "1rem",
-                            background: "rgba(255, 255, 255, 0.1) !important"
-                          }}>
-                            ${budgetData.actualSaved.toFixed(2)}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </Table>
+                          {t.title || "Untitled"}
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                          {formatLocalDate(t.date)} · {t.category || "Uncategorized"} · {t.account}
+                        </div>
+                      </div>
+                      <div className="tabular-nums ms-2" style={{ fontWeight: 600, color: amtColor, whiteSpace: "nowrap" }}>
+                        {prefix}${Number(t.amount || 0).toFixed(2)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-4 text-center">
+                <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "12px" }}>
+                  No transactions yet.
+                </p>
+                <button type="button" className="ed-btn ed-btn-primary ed-btn-sm" onClick={() => openAddDrawer()}>
+                  Add first transaction
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="col-lg-3">
+          <div className="ed-card p-3 p-md-4 h-100">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <div className="ed-section-label">Cadence</div>
+                <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "2px 0 0" }}>
+                  Recurring
+                </h2>
+              </div>
+              <Repeat size={15} style={{ color: "var(--text-muted)" }} />
+            </div>
+
+            {recurringItems.length > 0 ? (
+              <div className="d-flex flex-column gap-2">
+                {recurringItems.map((t) => (
+                  <div
+                    key={t.id}
+                    onClick={() => openEditDrawer(t)}
+                    className="p-2 rounded d-flex justify-content-between align-items-center"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      cursor: "pointer",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {t.title}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                        {(t.recurringFrequency || "MONTHLY").toLowerCase()}
+                      </div>
+                    </div>
+                    <span className="tabular-nums ms-2" style={{ fontWeight: 600 }}>
+                      ${Number(t.amount || 0).toFixed(2)}
+                    </span>
                   </div>
-                ) : (
-                  <div className="text-center" style={{ height: "250px", display: "flex", flexDirection: "column", justifyContent: "center" }}>
-                    <p className="text-white-50 mb-3">No budget set for this month.</p>
-                    <p className="text-white-50 small">Go to Planning to create a budget.</p>
+                ))}
+              </div>
+            ) : (
+              <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: 0 }}>
+                Mark bills or paychecks as recurring when adding a transaction to track them here.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Dismissible Personalized Deals Strip */}
+      {!dealsDismissed && deals.length > 0 && (
+        <div className="ed-card p-3">
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div className="d-flex align-items-center gap-2">
+              <Tag size={14} style={{ color: "var(--accent)" }} />
+              <span className="ed-section-label">Recommended Deals &amp; Offers</span>
+              <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                Matched to your spending &amp; goals
+              </span>
+            </div>
+            <div className="d-flex align-items-center gap-2">
+              <Link to="/recommendations" className="ed-btn ed-btn-ghost ed-btn-sm">
+                Browse all offers
+                <ArrowRight size={13} />
+              </Link>
+              <button
+                type="button"
+                className="ed-btn ed-btn-ghost ed-btn-sm"
+                onClick={() => {
+                  sessionStorage.setItem("deals_strip_dismissed", "1");
+                  setDealsDismissed(true);
+                }}
+                aria-label="Dismiss offers"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          <div className="row g-2">
+            {deals.slice(0, 2).map((deal) => (
+              <div key={deal.id} className="col-md-6">
+                <a
+                  href={deal.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="d-flex justify-content-between align-items-center p-3 rounded text-decoration-none"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div className="d-flex align-items-center gap-2 mb-1">
+                      <span style={{ fontWeight: 600, fontSize: "13.5px" }}>{deal.name}</span>
+                      {deal.badge && <span className="ed-badge">{deal.badge}</span>}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                      {deal.reason || deal.description}
+                    </div>
                   </div>
-                )}
-              </Card.Body>
-            </Card>
-          </Col>
-        </Row>
-      </Container>
+                  <div className="d-flex align-items-center gap-2 ms-3" style={{ whiteSpace: "nowrap" }}>
+                    <span className="tabular-nums" style={{ fontWeight: 600, fontSize: "13px" }}>
+                      {Number(deal.price || 0) === 0 ? "Free" : `$${Number(deal.price).toFixed(2)}`}
+                    </span>
+                    <ExternalLink size={14} style={{ color: "var(--text-muted)" }} />
+                  </div>
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

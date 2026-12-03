@@ -1,473 +1,547 @@
-import React, { useState, useEffect } from "react";
-import axios from "axios";
-import { useParams } from "react-router-dom";
-import { Tabs, Tab, Card } from "react-bootstrap";
+import React, { useState, useEffect, useMemo } from "react";
+import { useParams, Link } from "react-router-dom";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
-import Table from "react-bootstrap/Table";
+import { ArrowLeft, Plus, Pencil, Trash2, ArrowUpDown, Repeat } from "lucide-react";
+import { getAllTransactions, deleteTransaction } from "../api/transactions";
+import { getAccounts } from "../api/accounts";
+import { useTransactionDrawer } from "../context/TransactionDrawerContext";
+import { useRowSelection } from "../hooks/useRowSelection";
+import BulkActionBar from "../components/BulkActionBar";
+import { parseLocalDate } from "../utils/dateUtils";
 
 export default function AccountDetail() {
   const { accountName } = useParams();
   const decodedName = decodeURIComponent(accountName);
+  const { openAddDrawer, openEditDrawer, dataVersion, notifyDataChanged } = useTransactionDrawer();
+  const { selectedIds, selectedSet, toggleRow, toggleAll, clearSelection } = useRowSelection();
 
-  const [groupedTransactions, setGroupedTransactions] = useState({});
-  const [balance, setBalance] = useState(0);
+  const [accountTransactions, setAccountTransactions] = useState([]);
+  const [allAccounts, setAllAccounts] = useState([]);
+  const [accountMeta, setAccountMeta] = useState(null);
   const [activeTab, setActiveTab] = useState(null);
-
   const [selectedYear, setSelectedYear] = useState("All");
-  const [allYears, setAllYears] = useState([]);
-  const [sortColumn, setSortColumn] = useState(null);
-  const [sortDirection, setSortDirection] = useState("asc");
-  const API_BASE_URL = process.env.REACT_APP_API_BASE_URL;
+  const [sortColumn, setSortColumn] = useState("date");
+  const [sortDirection, setSortDirection] = useState("desc");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
+    let cancelled = false;
+    setLoading(true);
 
-    axios
-      .get(`${API_BASE_URL}/api/transactions`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      })
-      .then((res) => {
-        console.log("Fetched data:", res.data);
-        const filtered = res.data.filter(
-          (t) =>
-            t.account &&
-            t.account.toLowerCase() === decodedName.toLowerCase()
+    Promise.all([getAllTransactions(), getAccounts()])
+      .then(([txRes, accRes]) => {
+        if (cancelled) return;
+        const targetLower = decodedName.trim().toLowerCase();
+        const accountsList = accRes.data || [];
+        setAllAccounts(accountsList);
+        const foundAcc = accountsList.find(
+          (a) => a.name && a.name.trim().toLowerCase() === targetLower
         );
+        setAccountMeta(foundAcc || null);
 
-        const grouped = {};
-        const yearSet = new Set();
-        let total = 0;
-
-        filtered.forEach((t) => {
-          console.log("Transaction:", t);
-          const dateObj = new Date(t.date);
-          const year = dateObj.getFullYear();
-          const month = dateObj.toLocaleString("default", { month: "long" });
-          yearSet.add(year);
-
-          const key = `${month} ${year}`;
-          if (!grouped[key]) {
-            grouped[key] = { spent: 0, saved: 0, transactions: [] };
-          }
-
-          grouped[key].transactions.push({
-            id: t.id,
-            date: dateObj.toLocaleDateString(),
-            description: t.title,
-            category: t.category || "Uncategorized",
-            amount: t.amount,
-            type: t.type,
-          });
-
-          if (t.type === "expense") grouped[key].spent += t.amount;
-          else if (t.type === "income") grouped[key].saved += t.amount;
-
-          if (t.type === "income") total += t.amount;
-          else if (t.type === "expense") total -= t.amount;
+        const filtered = (txRes.data || []).filter((t) => {
+          const srcMatch = t.account && t.account.trim().toLowerCase() === targetLower;
+          const dstMatch =
+            (t.type || "").toLowerCase() === "transfer" &&
+            t.toAccount &&
+            t.toAccount.trim().toLowerCase() === targetLower;
+          return srcMatch || dstMatch;
         });
-        
-        setAllYears(["All", ...Array.from(yearSet).sort((a, b) => b - a)]);
-        setGroupedTransactions(grouped);
-        setBalance(total);
-        setActiveTab(Object.keys(grouped)[0]);
+        setAccountTransactions(filtered);
       })
-      .catch((err) => console.error(err));
-  }, [decodedName]);
+      .catch((err) => console.error("Failed to fetch account transactions:", err))
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
-  const cardStyle = {
-    background:
-      "radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03))",
-    backdropFilter: "blur(30px)",
-    WebkitBackdropFilter: "blur(30px)",
-    borderRadius: "2rem",
-    border: "1px solid rgba(255, 255, 255, 0.15)",
-    boxShadow: "0 10px 40px rgba(0, 0, 0, 0.6)",
-    color: "#fff",
-    padding: "1.5rem",
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [decodedName, dataVersion]);
+
+  const categories = useMemo(() => {
+    const set = new Set();
+    accountTransactions.forEach((t) => {
+      if (t.category && t.category.trim()) set.add(t.category.trim());
+    });
+    return Array.from(set).sort();
+  }, [accountTransactions]);
+
+  const { groupedTransactions, balance, allYears } = useMemo(() => {
+    const targetLower = decodedName.trim().toLowerCase();
+    const grouped = {};
+    const yearSet = new Set();
+    let total = accountMeta ? parseFloat(accountMeta.startingBalance) || 0 : 0;
+
+    accountTransactions.forEach((t) => {
+      const dateObj = parseLocalDate(t.date);
+      if (!dateObj) return;
+
+      const year = dateObj.getFullYear();
+      const month = dateObj.toLocaleString("default", { month: "long" });
+      yearSet.add(year);
+
+      const key = `${month} ${year}`;
+      if (!grouped[key]) {
+        grouped[key] = {
+          spent: 0,
+          saved: 0,
+          sortDate: new Date(year, dateObj.getMonth(), 1).getTime(),
+          transactions: [],
+        };
+      }
+
+      const amount = parseFloat(t.amount) || 0;
+      const type = (t.type || "").toLowerCase();
+      const isIncomingTransfer =
+        type === "transfer" &&
+        t.toAccount &&
+        t.toAccount.trim().toLowerCase() === targetLower;
+
+      let signedDelta = 0;
+      if (type === "income") {
+        signedDelta = amount;
+        grouped[key].saved += amount;
+      } else if (type === "expense") {
+        signedDelta = -amount;
+        grouped[key].spent += amount;
+      } else if (type === "transfer") {
+        if (isIncomingTransfer) {
+          signedDelta = amount;
+        } else if (t.toAccount) {
+          signedDelta = -amount;
+        }
+      }
+
+      total += signedDelta;
+
+      grouped[key].transactions.push({
+        raw: t,
+        id: t.id,
+        rawTimestamp: dateObj.getTime(),
+        date: dateObj.toLocaleDateString(),
+        description: t.title || "Untitled",
+        category: t.category || "Uncategorized",
+        amount,
+        signedDelta,
+        type,
+        isIncomingTransfer,
+      });
+    });
+
+    const sortedGrouped = Object.fromEntries(
+      Object.entries(grouped).sort(([, a], [, b]) => b.sortDate - a.sortDate)
+    );
+
+    return {
+      groupedTransactions: sortedGrouped,
+      balance: accountMeta ? parseFloat(accountMeta.balance ?? total) : total,
+      allYears: ["All", ...Array.from(yearSet).sort((a, b) => b - a)],
+    };
+  }, [accountTransactions, accountMeta, decodedName]);
+
+  const visibleEntries = useMemo(() => {
+    return Object.entries(groupedTransactions).filter(
+      ([monthYear]) => selectedYear === "All" || monthYear.endsWith(String(selectedYear))
+    );
+  }, [groupedTransactions, selectedYear]);
+
+  useEffect(() => {
+    if (visibleEntries.length === 0) {
+      setActiveTab(null);
+      return;
+    }
+    const stillVisible = visibleEntries.some(([key]) => key === activeTab);
+    if (!stillVisible) {
+      setActiveTab(visibleEntries[0][0]);
+      clearSelection();
+    }
+  }, [visibleEntries, activeTab, clearSelection]);
 
   const handleSort = (column) => {
     if (sortColumn === column) {
-      setSortDirection(sortDirection === "asc" ? "desc" : "asc");
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
     } else {
       setSortColumn(column);
-      setSortDirection("asc");
+      setSortDirection(column === "date" || column === "amount" ? "desc" : "asc");
     }
   };
 
   const sortTransactions = (transactions) => {
     if (!sortColumn) return transactions;
 
-    const sorted = [...transactions].sort((a, b) => {
+    return [...transactions].sort((a, b) => {
       let aValue, bValue;
-
       switch (sortColumn) {
         case "date":
-          aValue = new Date(a.date);
-          bValue = new Date(b.date);
+          aValue = a.rawTimestamp;
+          bValue = b.rawTimestamp;
           break;
         case "description":
           aValue = a.description.toLowerCase();
           bValue = b.description.toLowerCase();
           break;
         case "category":
-          aValue = (a.category || "Uncategorized").toLowerCase();
-          bValue = (b.category || "Uncategorized").toLowerCase();
+          aValue = a.category.toLowerCase();
+          bValue = b.category.toLowerCase();
           break;
         case "amount":
-          aValue = parseFloat(a.amount);
-          bValue = parseFloat(b.amount);
+          aValue = a.amount;
+          bValue = b.amount;
           break;
         default:
           return 0;
       }
-
       if (aValue < bValue) return sortDirection === "asc" ? -1 : 1;
       if (aValue > bValue) return sortDirection === "asc" ? 1 : -1;
       return 0;
     });
-
-    return sorted;
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm("Are you sure you want to delete this transaction?")) return;
-
-    axios
-      .delete(`/api/transactions/${id}`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
-        },
-      })
-      .then(() => {
-        // Re-fetch or filter out the deleted transaction from state
-        setGroupedTransactions((prev) => {
-          const updated = {};
-
-          for (const [month, group] of Object.entries(prev)) {
-            const filtered = group.transactions.filter(t => t.id !== id);
-            if (filtered.length > 0) {
-              const spent = filtered
-                .filter(t => t.type === "expense")
-                .reduce((sum, t) => sum + t.amount, 0);
-              const saved = filtered
-                .filter(t => t.type === "income")
-                .reduce((sum, t) => sum + t.amount, 0);
-              updated[month] = {
-                ...group,
-                transactions: filtered,
-                spent,
-                saved
-              };
-            }
-          }
-
-          return updated;
-        });
-      })
-      .catch((err) => console.error("Delete failed:", err));
+  const handleDelete = async (e, id) => {
+    e.stopPropagation();
+    if (!window.confirm("Delete this transaction?")) return;
+    try {
+      await deleteTransaction(id);
+      clearSelection();
+      notifyDataChanged();
+    } catch (err) {
+      alert(err.response?.data?.error || "Failed to delete transaction.");
+    }
   };
 
-  const colors = ["#f87171", "#4ade80"];
+  const activeData = activeTab ? groupedTransactions[activeTab] : null;
+  const sortedMonthRows = useMemo(
+    () => (activeData ? sortTransactions(activeData.transactions) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeData, sortColumn, sortDirection]
+  );
+  const orderedIds = useMemo(() => sortedMonthRows.map((r) => r.id), [sortedMonthRows]);
+  const allMonthSelected = orderedIds.length > 0 && orderedIds.every((id) => selectedSet.has(id));
+  const selectedRawTransactions = useMemo(
+    () => sortedMonthRows.filter((r) => selectedSet.has(r.id)).map((r) => r.raw),
+    [sortedMonthRows, selectedSet]
+  );
 
-  if (Object.keys(groupedTransactions).length === 0) {
-    return (
-      <div className="text-center text-light mt-5">
-        No transactions found for <strong>{decodedName}</strong>.
-      </div>
-    );
-  }
+  const pieColors = ["#f87171", "#10b981"];
 
   return (
-    <div className="container py-4 text-light rounded-pill">
-      <h1 className="mb-4 text-center">{decodedName}</h1>
-
-      <div className="d-flex justify-content-center mb-4 rounded-pill">
-        <select
-          className="form-select w-auto rounded-pill"
-          value={selectedYear}
-          onChange={(e) => setSelectedYear(e.target.value)}
+    <div>
+      <div className="mb-3">
+        <Link
+          to="/accounts"
+          className="d-inline-flex align-items-center gap-1 text-decoration-none"
+          style={{ fontSize: "13px", color: "var(--text-secondary)" }}
         >
-          {allYears.map((year) => (
-            <option key={year} value={year}>
-              {year}
-            </option>
-          ))}
-        </select>
+          <ArrowLeft size={14} />
+          Back to Accounts
+        </Link>
       </div>
 
-      <Tabs
-        id="account-tabs"
-        activeKey={activeTab}
-        onSelect={(k) => {
-          setActiveTab(k);
-          setSortColumn(null);
-          setSortDirection("asc");
-        }}
-        className="glass-card mb-4 justify-content-center p-2 rounded-4"
-        variant="pills"
-        style={cardStyle}
-      >
-        {Object.entries(groupedTransactions)
-          .filter(([monthYear]) =>
-            selectedYear === "All" || monthYear.endsWith(selectedYear)
-          )
-          .map(([month, { spent, saved, transactions }]) => (
-            <Tab
-              eventKey={month}
-              title={month}
-              key={month}
-              tabClassName={
-                activeTab === month
-                  ? "bg-white text-dark fw-bold rounded-pill px-4 py-2"
-                  : "text-light fw-semibold rounded-pill px-4 py-2"
-              }
+      <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div>
+          <div className="d-flex align-items-center gap-2 mb-1">
+            <span className="ed-section-label">Account Ledger</span>
+            {accountMeta?.type && <span className="ed-badge">{accountMeta.type}</span>}
+          </div>
+          <h1 style={{ fontSize: "24px", fontWeight: 700, margin: 0 }}>{decodedName}</h1>
+        </div>
+
+        <div className="d-flex align-items-center gap-3">
+          <div className="text-end">
+            <div className="ed-section-label">Current Balance</div>
+            <div className="tabular-nums" style={{ fontSize: "22px", fontWeight: 700 }}>
+              ${balance.toFixed(2)}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="ed-btn ed-btn-primary"
+            onClick={() => openAddDrawer({ account: decodedName })}
+          >
+            <Plus size={15} />
+            Add Entry
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="ed-card p-5 text-center" style={{ color: "var(--text-muted)" }}>
+          Loading account ledger...
+        </div>
+      ) : Object.keys(groupedTransactions).length === 0 ? (
+        <div className="ed-card p-5 text-center">
+          <p style={{ color: "var(--text-muted)", marginBottom: "14px" }}>
+            No transactions found for <strong>{decodedName}</strong>.
+          </p>
+          <button
+            type="button"
+            className="ed-btn ed-btn-primary"
+            onClick={() => openAddDrawer({ account: decodedName })}
+          >
+            <Plus size={15} />
+            Log transaction
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+            <div className="ed-segmented" style={{ overflowX: "auto", maxWidth: "100%" }}>
+              {visibleEntries.map(([month]) => (
+                <button
+                  key={month}
+                  type="button"
+                  className={`ed-segmented-btn ${activeTab === month ? "active" : ""}`}
+                  onClick={() => {
+                    setActiveTab(month);
+                    clearSelection();
+                  }}
+                >
+                  {month}
+                </button>
+              ))}
+            </div>
+
+            <select
+              className="ed-select"
+              style={{ width: "auto", minWidth: 110 }}
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
             >
-              <div className="row mb-4">
-                <div className="col-md-6">
-                  <Card
-                    style={cardStyle}
-                    text="light"
-                    className="glass-card rounded-4 shadow mb-4 mb-md-0"
-                  >
-                    <Card.Body className="d-flex flex-column justify-content-start">
-                      <Card.Title className="fs-5 mb-3">{month} Summary</Card.Title>
-                        <ResponsiveContainer width="100%" height={250}>
-                          <div className="fs-4">
-                            <p>
-                              <strong>Balance:</strong> ${balance.toFixed(2)}
-                            </p>
-                            <p>
-                              <strong>Spent:</strong> ${spent.toFixed(2)}
-                            </p>
-                            <p>
-                              <strong>Saved:</strong> ${saved.toFixed(2)}
-                            </p>
-                          </div>
-                        </ResponsiveContainer>
-                    </Card.Body>
-                  </Card>
+              {allYears.map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {activeData && (
+            <>
+              <div className="row g-3 mb-4">
+                <div className="col-md-5">
+                  <div className="ed-card p-3 p-md-4 h-100 d-flex flex-column justify-content-between">
+                    <div>
+                      <div className="ed-section-label mb-1">{activeTab}</div>
+                      <h2 style={{ fontSize: "15px", fontWeight: 600, marginBottom: "16px" }}>
+                        Monthly Summary
+                      </h2>
+                    </div>
+                    <div className="d-flex flex-column gap-2">
+                      <div className="d-flex justify-content-between py-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                        <span style={{ color: "var(--text-secondary)", fontSize: "13.5px" }}>Account Balance</span>
+                        <span className="tabular-nums" style={{ fontWeight: 600 }}>${balance.toFixed(2)}</span>
+                      </div>
+                      <div className="d-flex justify-content-between py-2" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                        <span style={{ color: "var(--text-secondary)", fontSize: "13.5px" }}>Spent ({activeTab})</span>
+                        <span className="tabular-nums" style={{ fontWeight: 600, color: "var(--negative)" }}>
+                          -${activeData.spent.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="d-flex justify-content-between py-2">
+                        <span style={{ color: "var(--text-secondary)", fontSize: "13.5px" }}>Income ({activeTab})</span>
+                        <span className="tabular-nums" style={{ fontWeight: 600, color: "var(--positive)" }}>
+                          +${activeData.saved.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="col-md-6">
-                  <Card
-                    style={cardStyle}
-                    text="light"
-                    className="glass-card rounded-4 shadow h-100"
-                  >
-                    <Card.Body>
-                      <Card.Title className="fs-5 mb-3">Spending Breakdown</Card.Title>
-                      <ResponsiveContainer width="100%" height={250}>
+                <div className="col-md-7">
+                  <div className="ed-card p-3 p-md-4 h-100">
+                    <div className="ed-section-label mb-1">{activeTab}</div>
+                    <h2 style={{ fontSize: "15px", fontWeight: 600, marginBottom: "8px" }}>
+                      Inflow vs. Outflow
+                    </h2>
+                    {activeData.spent > 0 || activeData.saved > 0 ? (
+                      <ResponsiveContainer width="100%" height={190}>
                         <PieChart>
                           <Pie
                             data={[
-                              { name: "Spent", value: parseFloat(spent.toFixed(2)) },
-                              { name: "Saved", value: parseFloat(saved.toFixed(2)) },
+                              { name: "Spent", value: parseFloat(activeData.spent.toFixed(2)) },
+                              { name: "Income", value: parseFloat(activeData.saved.toFixed(2)) },
                             ]}
                             dataKey="value"
                             nameKey="name"
                             cx="50%"
                             cy="50%"
-                            outerRadius={80}
-                            label
+                            innerRadius={48}
+                            outerRadius={74}
+                            paddingAngle={2}
                           >
-                            {[spent, saved].map((_, i) => (
-                              <Cell key={i} fill={colors[i]} />
+                            {[activeData.spent, activeData.saved].map((_, i) => (
+                              <Cell key={i} fill={pieColors[i]} />
                             ))}
                           </Pie>
-                          <Tooltip />
+                          <Tooltip
+                            contentStyle={{
+                              backgroundColor: "var(--bg-surface)",
+                              border: "1px solid var(--border-strong)",
+                              borderRadius: "8px",
+                              color: "var(--text-primary)",
+                              fontSize: "13px",
+                            }}
+                          />
                         </PieChart>
                       </ResponsiveContainer>
-                    </Card.Body>
-                  </Card>
+                    ) : (
+                      <div className="py-5 text-center" style={{ color: "var(--text-muted)", fontSize: "13px" }}>
+                        Only transfers recorded in {activeTab}.
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <Card
-                style={cardStyle}
-                text="light"
-                className="glass-card transaction-card-hover rounded-4 shadow"
-              >
-                <Card.Body>
-                  <Card.Title className="fs-5">{month} Transactions</Card.Title>
-                  <Table
-                    striped
-                    bordered
-                    hover
-                    variant="dark"
-                    responsive
-                    className="mt-3 rounded-4"
-                  >
+              <BulkActionBar
+                selectedIds={selectedIds}
+                selectedTransactions={selectedRawTransactions}
+                accounts={allAccounts.filter((a) => !a.archived)}
+                categories={categories}
+                onClear={clearSelection}
+                onCompleted={notifyDataChanged}
+              />
+
+              <div className="ed-card">
+                <div className="p-3 d-flex justify-content-between align-items-center" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                  <h2 style={{ fontSize: "15px", fontWeight: 600, margin: 0 }}>{activeTab} Transactions</h2>
+                  <span className="ed-badge tabular-nums">{activeData.transactions.length} entries</span>
+                </div>
+
+                <div className="ed-table-wrap">
+                  <table className="ed-table">
                     <thead>
                       <tr>
-                        <th>
-                          <div className="d-flex align-items-center justify-content-between">
-                            <span>Date</span>
-                            <button
-                              onClick={() => handleSort("date")}
-                              className="btn btn-sm p-1"
-                              style={{
-                                background: sortColumn === "date" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)",
-                                border: "1px solid rgba(255, 255, 255, 0.2)",
-                                borderRadius: "0.5rem",
-                                color: "white",
-                                cursor: "pointer",
-                                minWidth: "24px",
-                                height: "24px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                transition: "all 0.2s ease"
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)";
-                                e.currentTarget.style.transform = "scale(1.05)";
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = sortColumn === "date" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)";
-                                e.currentTarget.style.transform = "scale(1)";
-                              }}
-                            >
-                              <span style={{ fontSize: "0.75rem", lineHeight: 1 }}>☰</span>
-                            </button>
-                          </div>
+                        <th style={{ width: 38 }}>
+                          <input
+                            type="checkbox"
+                            checked={allMonthSelected}
+                            onChange={() => toggleAll(orderedIds)}
+                            aria-label="Select all transactions in month"
+                            style={{ width: 15, height: 15, accentColor: "var(--accent)", cursor: "pointer" }}
+                          />
                         </th>
-                        <th>
-                          <div className="d-flex align-items-center justify-content-between">
-                            <span>Description</span>
-                            <button
-                              onClick={() => handleSort("description")}
-                              className="btn btn-sm p-1"
-                              style={{
-                                background: sortColumn === "description" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)",
-                                border: "1px solid rgba(255, 255, 255, 0.2)",
-                                borderRadius: "0.5rem",
-                                color: "white",
-                                cursor: "pointer",
-                                minWidth: "24px",
-                                height: "24px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                transition: "all 0.2s ease"
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)";
-                                e.currentTarget.style.transform = "scale(1.05)";
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = sortColumn === "description" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)";
-                                e.currentTarget.style.transform = "scale(1)";
-                              }}
-                            >
-                              <span style={{ fontSize: "0.75rem", lineHeight: 1 }}>☰</span>
-                            </button>
-                          </div>
-                        </th>
-                        <th>
-                          <div className="d-flex align-items-center justify-content-between">
-                            <span>Category</span>
-                            <button
-                              onClick={() => handleSort("category")}
-                              className="btn btn-sm p-1"
-                              style={{
-                                background: sortColumn === "category" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)",
-                                border: "1px solid rgba(255, 255, 255, 0.2)",
-                                borderRadius: "0.5rem",
-                                color: "white",
-                                cursor: "pointer",
-                                minWidth: "24px",
-                                height: "24px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                transition: "all 0.2s ease"
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)";
-                                e.currentTarget.style.transform = "scale(1.05)";
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = sortColumn === "category" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)";
-                                e.currentTarget.style.transform = "scale(1)";
-                              }}
-                            >
-                              <span style={{ fontSize: "0.75rem", lineHeight: 1 }}>☰</span>
-                            </button>
-                          </div>
-                        </th>
-                        <th>
-                          <div className="d-flex align-items-center justify-content-between">
-                            <span>Amount</span>
-                            <button
-                              onClick={() => handleSort("amount")}
-                              className="btn btn-sm p-1"
-                              style={{
-                                background: sortColumn === "amount" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)",
-                                border: "1px solid rgba(255, 255, 255, 0.2)",
-                                borderRadius: "0.5rem",
-                                color: "white",
-                                cursor: "pointer",
-                                minWidth: "24px",
-                                height: "24px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                transition: "all 0.2s ease"
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = "rgba(255, 255, 255, 0.15)";
-                                e.currentTarget.style.transform = "scale(1.05)";
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = sortColumn === "amount" ? "rgba(255, 255, 255, 0.15)" : "rgba(255, 255, 255, 0.1)";
-                                e.currentTarget.style.transform = "scale(1)";
-                              }}
-                            >
-                              <span style={{ fontSize: "0.75rem", lineHeight: 1 }}>☰</span>
-                            </button>
-                          </div>
-                        </th>
-                        <th>Action</th>
+                        {[
+                          { key: "date", label: "Date" },
+                          { key: "description", label: "Description" },
+                          { key: "category", label: "Category" },
+                          { key: "amount", label: "Amount", right: true },
+                        ].map((col) => (
+                          <th
+                            key={col.key}
+                            style={{ textAlign: col.right ? "right" : "left", cursor: "pointer" }}
+                            onClick={() => handleSort(col.key)}
+                          >
+                            <span className="d-inline-flex align-items-center gap-1">
+                              {col.label}
+                              <ArrowUpDown
+                                size={11}
+                                style={{
+                                  opacity: sortColumn === col.key ? 1 : 0.35,
+                                  color: sortColumn === col.key ? "var(--accent)" : "inherit",
+                                }}
+                              />
+                            </span>
+                          </th>
+                        ))}
+                        <th style={{ width: 96, textAlign: "right" }}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {transactions.length > 0 ? (
-                        sortTransactions(transactions).map((t, i) => (
-                          <tr key={i}>
-                            <td>{t.date}</td>
-                            <td>{t.description}</td>
-                            <td>{t.category}</td>
-                            <td style={{ color: t.type === "expense" ? "#f87171" : "#4ade80" }}>
-                              {t.type === "expense" ? "-" : "+"}${t.amount}
+                      {sortedMonthRows.map((t, index) => {
+                        const amountColor =
+                          t.type === "expense"
+                            ? "var(--negative)"
+                            : t.type === "income"
+                            ? "var(--positive)"
+                            : t.isIncomingTransfer
+                            ? "var(--positive)"
+                            : "var(--info)";
+                        const prefix =
+                          t.type === "expense"
+                            ? "-"
+                            : t.type === "income" || t.isIncomingTransfer
+                            ? "+"
+                            : t.raw.toAccount
+                            ? "-"
+                            : "";
+                        const isChecked = selectedSet.has(t.id);
+
+                        return (
+                          <tr
+                            key={t.id}
+                            onClick={() => openEditDrawer(t.raw)}
+                            style={{
+                              cursor: "pointer",
+                              backgroundColor: isChecked ? "var(--accent-soft)" : undefined,
+                            }}
+                          >
+                            <td onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => toggleRow(t.id, index, orderedIds, e.nativeEvent.shiftKey)}
+                                aria-label={`Select ${t.description}`}
+                                style={{ width: 15, height: 15, accentColor: "var(--accent)", cursor: "pointer" }}
+                              />
+                            </td>
+                            <td className="tabular-nums" style={{ color: "var(--text-secondary)" }}>{t.date}</td>
+                            <td>
+                              <div className="d-flex align-items-center gap-2">
+                                <span style={{ fontWeight: 500 }}>{t.description}</span>
+                                {t.raw.isRecurring && (
+                                  <span className="ed-badge ed-badge-info">
+                                    <Repeat size={10} />
+                                    {(t.raw.recurringFrequency || "MONTHLY").toLowerCase()}
+                                  </span>
+                                )}
+                              </div>
+                              {t.type === "transfer" && t.raw.toAccount && (
+                                <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                                  {t.raw.account} → {t.raw.toAccount}
+                                </div>
+                              )}
                             </td>
                             <td>
+                              <span className="ed-badge">{t.category}</span>
+                            </td>
+                            <td className="tabular-nums" style={{ textAlign: "right", fontWeight: 600, color: amountColor }}>
+                              {prefix}${t.amount.toFixed(2)}
+                            </td>
+                            <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                               <button
-                                className="btn btn-sm btn-outline-danger rounded-pill"
-                                onClick={() => handleDelete(t.id)}
+                                type="button"
+                                className="ed-btn ed-btn-ghost ed-btn-sm me-1"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditDrawer(t.raw);
+                                }}
+                                aria-label="Edit transaction"
                               >
-                                Delete
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ed-btn ed-btn-ghost ed-btn-sm"
+                                style={{ color: "var(--negative)" }}
+                                onClick={(e) => handleDelete(e, t.id)}
+                                aria-label="Delete transaction"
+                              >
+                                <Trash2 size={13} />
                               </button>
                             </td>
                           </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan="5" className="text-center text-muted">
-                            No transactions this month.
-                          </td>
-                        </tr>
-                      )}
+                        );
+                      })}
                     </tbody>
-                  </Table>
-                </Card.Body>
-              </Card>
-            </Tab>
-          )
-        )}
-      </Tabs>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

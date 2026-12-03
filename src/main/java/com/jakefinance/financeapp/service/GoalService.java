@@ -29,22 +29,40 @@ public class GoalService {
     public Goal addGoal(Goal goal, String email) {
         User user = getUserByEmail(email);
         goal.setUser(user);
-        
-        // Always set createdAt if not already set (shouldn't be set from frontend)
+
         if (goal.getCreatedAt() == null) {
             goal.setCreatedAt(LocalDate.now());
         }
-        
-        // Always set completed if not already set
+
+        if (goal.getCurrentAmount() == null || !Double.isFinite(goal.getCurrentAmount())) {
+            goal.setCurrentAmount(0.0);
+        } else {
+            goal.setCurrentAmount(Math.max(0.0, goal.getCurrentAmount()));
+        }
+
+        if (goal.getTargetAmount() != null) {
+            if (!Double.isFinite(goal.getTargetAmount()) || goal.getTargetAmount() < 0) {
+                goal.setTargetAmount(null);
+            }
+        }
+
         if (goal.getCompleted() == null) {
             goal.setCompleted(false);
         }
-        
-        // Ensure completedAt is null for new goals
-        if (!goal.getCompleted()) {
+
+        if (goal.getTargetAmount() != null && goal.getTargetAmount() > 0
+                && goal.getCurrentAmount() >= goal.getTargetAmount()) {
+            goal.setCompleted(true);
+        }
+
+        if (Boolean.TRUE.equals(goal.getCompleted())) {
+            if (goal.getCompletedAt() == null) {
+                goal.setCompletedAt(LocalDate.now());
+            }
+        } else {
             goal.setCompletedAt(null);
         }
-        
+
         return goalRepository.save(goal);
     }
 
@@ -54,28 +72,30 @@ public class GoalService {
 
     public Goal updateGoal(Long id, Goal goalUpdate, String email) {
         User user = getUserByEmail(email);
-        Optional<Goal> existingGoal = goalRepository.findById(id);
-        
-        if (existingGoal.isEmpty()) {
-            throw new IllegalArgumentException("Goal not found");
+        Goal goal = goalRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Goal not found"));
+
+        if (goal.getUser() == null || !goal.getUser().getId().equals(user.getId())) {
+            throw new SecurityException("Goal does not belong to user");
         }
-        
-        Goal goal = existingGoal.get();
-        
-        // Verify the goal belongs to the user
-        if (!goal.getUser().getId().equals(user.getId())) {
-            throw new IllegalArgumentException("Goal does not belong to user");
-        }
-        
-        // Update fields
-        if (goalUpdate.getText() != null) {
-            goal.setText(goalUpdate.getText());
+
+        if (goalUpdate.getText() != null && !goalUpdate.getText().trim().isEmpty()) {
+            goal.setText(goalUpdate.getText().trim());
         }
         if (goalUpdate.getSteps() != null) {
             goal.setSteps(goalUpdate.getSteps());
         }
         if (goalUpdate.getTimeframe() != null) {
             goal.setTimeframe(goalUpdate.getTimeframe());
+        }
+        if (goalUpdate.getTargetAmount() != null) {
+            goal.setTargetAmount(Math.max(0.0, goalUpdate.getTargetAmount()));
+        }
+        if (goalUpdate.getCurrentAmount() != null) {
+            goal.setCurrentAmount(Math.max(0.0, goalUpdate.getCurrentAmount()));
+        }
+        if (goalUpdate.getTargetDate() != null) {
+            goal.setTargetDate(goalUpdate.getTargetDate());
         }
         if (goalUpdate.getCompleted() != null) {
             goal.setCompleted(goalUpdate.getCompleted());
@@ -85,23 +105,46 @@ public class GoalService {
                 goal.setCompletedAt(null);
             }
         }
-        
+
+        return goalRepository.save(goal);
+    }
+
+    public Goal contributeToGoal(Long id, double amount, String email) {
+        if (!Double.isFinite(amount) || amount <= 0) {
+            throw new IllegalArgumentException("Contribution amount must be positive");
+        }
+
+        User user = getUserByEmail(email);
+        Goal goal = goalRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Goal not found"));
+
+        if (goal.getUser() == null || !goal.getUser().getId().equals(user.getId())) {
+            throw new SecurityException("Goal does not belong to user");
+        }
+
+        double current = goal.getCurrentAmount() != null ? goal.getCurrentAmount() : 0.0;
+        double updatedAmount = Math.round((current + amount) * 100.0) / 100.0;
+        goal.setCurrentAmount(updatedAmount);
+
+        if (goal.getTargetAmount() != null && goal.getTargetAmount() > 0 && updatedAmount >= goal.getTargetAmount()) {
+            goal.setCompleted(true);
+            if (goal.getCompletedAt() == null) {
+                goal.setCompletedAt(LocalDate.now());
+            }
+        }
+
         return goalRepository.save(goal);
     }
 
     public void deleteGoal(Long id, String email) {
         User user = getUserByEmail(email);
-        Optional<Goal> goal = goalRepository.findById(id);
-        
-        if (goal.isEmpty()) {
-            throw new IllegalArgumentException("Goal not found");
+        Goal goal = goalRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Goal not found"));
+
+        if (goal.getUser() == null || !goal.getUser().getId().equals(user.getId())) {
+            throw new SecurityException("Goal does not belong to user");
         }
-        
-        // Verify the goal belongs to the user
-        if (!goal.get().getUser().getId().equals(user.getId())) {
-            throw new IllegalArgumentException("Goal does not belong to user");
-        }
-        
+
         goalRepository.deleteById(id);
     }
 
@@ -110,4 +153,3 @@ public class GoalService {
                 .orElseThrow(() -> new IllegalArgumentException("User not found for email: " + email));
     }
 }
-

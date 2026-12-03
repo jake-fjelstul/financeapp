@@ -82,14 +82,9 @@ export default function AppNavbar() {
             ) : (
               <>
                 <Navbar.Text className="me-3 text-white">
-                  Hi, {(() => {
-                    console.log("Navbar - user object:", user);
-                    console.log("Navbar - user.firstName:", user.firstName);
-                    if (user.firstName && user.firstName.trim()) {
-                      return user.firstName;
-                    }
-                    return user.email?.split('@')[0] || "User";
-                  })()}
+                  Hi, {user.firstName && user.firstName.trim()
+                    ? user.firstName
+                    : user.email?.split('@')[0] || "User"}
                 </Navbar.Text>
                 <Button
                   variant="outline-light"

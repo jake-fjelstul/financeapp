@@ -31,8 +31,9 @@ instance.interceptors.response.use(
       // Token expired or invalid - clear auth and redirect
       localStorage.removeItem("token");
       localStorage.removeItem("email");
-      // Only redirect if not already on signin page
-      if (window.location.pathname !== "/signin" && window.location.pathname !== "/signup") {
+      localStorage.removeItem("firstName");
+      const currentPath = window.location.pathname;
+      if (currentPath !== "/signin" && currentPath !== "/signup" && currentPath !== "/") {
         window.location.href = "/signin";
       }
     }

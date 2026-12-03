@@ -1,23 +1,56 @@
 import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { Form, Button, Card, Container, Alert } from "react-bootstrap";
 import { useAuth } from "../context/UserContext";
 
+const GoogleIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.08.72-2.45 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.14H1.03v3.14C3.04 21.14 7.21 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.03 14.01c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.15H1.03C.37 7.47 0 8.95 0 10.65s.37 3.18 1.03 4.5l4-1.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.86 1.03 6.15l4 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
+    />
+  </svg>
+);
+
 export default function SignUp() {
-  const { register, login } = useAuth();
+  const { register, signInWithGoogle, isSupabaseConfigured } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
+
+  const handleGoogleSignUp = async () => {
+    setError("");
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(err.message || "Google sign up failed.");
+      setGoogleLoading(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    setNotice("");
 
-    // Client-side validation
     if (!firstName.trim()) {
       setError("Please enter your first name.");
       return;
@@ -33,12 +66,12 @@ export default function SignUp() {
       return;
     }
 
-    if (!password.trim()) {
+    if (!password) {
       setError("Please enter a password.");
       return;
     }
 
-    if (password.trim().length < 6) {
+    if (password.length < 6) {
       setError("Password must be at least 6 characters long.");
       return;
     }
@@ -46,22 +79,11 @@ export default function SignUp() {
     setLoading(true);
 
     try {
-      // Register the user
-      const registerResponse = await register(email.trim(), password.trim(), firstName.trim(), lastName.trim());
-      
-      // Automatically log in after successful registration
-      try {
-        const loginResponse = await login(email.trim(), password.trim());
-        // firstName should be in login response from backend
-        console.log("Login response after registration:", loginResponse);
-        // The login function already handles storing firstName, so we don't need to do it again
+      const data = await register(email.trim(), password, firstName.trim(), lastName.trim());
+      if (data?.session) {
         navigate("/dashboard", { replace: true });
-      } catch (loginErr) {
-        // If auto-login fails, show success message and redirect
-        setError("Registration successful! Redirecting to sign in...");
-        setTimeout(() => {
-          navigate("/signin", { replace: true });
-        }, 1500);
+      } else {
+        setNotice("Account created. Check your email to confirm your address, then sign in.");
       }
     } catch (err) {
       setError(err.message || "Sign up failed. Please try again.");
@@ -70,75 +92,153 @@ export default function SignUp() {
     }
   };
 
-  const cardStyle = {
-    background: "radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03))",
-    backdropFilter: "blur(30px)",
-    WebkitBackdropFilter: "blur(30px)",
-    borderRadius: "2rem",
-    border: "1px solid rgba(255, 255, 255, 0.15)",
-    boxShadow: "0 10px 40px rgba(0, 0, 0, 0.6)",
-    color: "#fff",
-    padding: "1.5rem",
-  };
-
   return (
-    <Container className="d-flex justify-content-center align-items-center" style={{ minHeight: "80vh" }}>
-      <Card className="glass-card p-4 bg-dark text-light shadow" style={cardStyle}>
-        <Card.Body>
-          <h2 className="mb-4 text-center">Sign Up</h2>
-          {error && <Alert variant="danger">{error}</Alert>}
-          <Form onSubmit={handleSubmit}>
-            <Form.Group className="mb-3" controlId="signupFirstName">
-              <Form.Label>First Name</Form.Label>
-              <Form.Control
+    <div
+      className="d-flex align-items-center justify-content-center px-3 py-4"
+      style={{ minHeight: "calc(100vh - 64px)" }}
+    >
+      <div className="ed-card p-4 p-md-5" style={{ width: "100%", maxWidth: 440 }}>
+        <div className="mb-4">
+          <div className="ed-section-label mb-1">Get started</div>
+          <h1 style={{ fontSize: "22px", fontWeight: 700, margin: 0 }}>Create your account</h1>
+        </div>
+
+        {!isSupabaseConfigured && (
+          <div
+            className="mb-3 p-2 rounded"
+            style={{
+              backgroundColor: "var(--warning-soft)",
+              color: "var(--warning)",
+              fontSize: "12.5px",
+            }}
+          >
+            Supabase keys missing in <code>frontend/.env</code>. Set{" "}
+            <code>REACT_APP_SUPABASE_URL</code> and <code>REACT_APP_SUPABASE_PUBLISHABLE_KEY</code>.
+          </div>
+        )}
+
+        {error && (
+          <div
+            className="mb-3 p-2 rounded"
+            style={{
+              backgroundColor: "var(--negative-soft)",
+              color: "var(--negative)",
+              fontSize: "13px",
+              border: "1px solid rgba(248, 113, 113, 0.3)",
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            className="mb-3 p-2 rounded"
+            style={{
+              backgroundColor: "var(--positive-soft)",
+              color: "var(--positive)",
+              fontSize: "13px",
+            }}
+          >
+            {notice}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="ed-btn w-100 mb-3"
+          style={{ padding: "10px 14px", fontWeight: 600 }}
+          onClick={handleGoogleSignUp}
+          disabled={googleLoading || loading}
+        >
+          <GoogleIcon />
+          {googleLoading ? "Redirecting to Google..." : "Continue with Google"}
+        </button>
+
+        <div className="d-flex align-items-center gap-2 my-3" style={{ color: "var(--text-muted)", fontSize: "12px" }}>
+          <div className="flex-grow-1" style={{ height: 1, backgroundColor: "var(--border-subtle)" }} />
+          <span>or sign up with email</span>
+          <div className="flex-grow-1" style={{ height: 1, backgroundColor: "var(--border-subtle)" }} />
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="row g-2 mb-3">
+            <div className="col-6">
+              <label className="ed-label" htmlFor="signup-first">
+                First name
+              </label>
+              <input
+                id="signup-first"
                 type="text"
-                placeholder="Enter first name"
+                className="ed-input"
+                placeholder="Jake"
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
                 required
               />
-            </Form.Group>
-            <Form.Group className="mb-3" controlId="signupLastName">
-              <Form.Label>Last Name</Form.Label>
-              <Form.Control
+            </div>
+            <div className="col-6">
+              <label className="ed-label" htmlFor="signup-last">
+                Last name
+              </label>
+              <input
+                id="signup-last"
                 type="text"
-                placeholder="Enter last name"
+                className="ed-input"
+                placeholder="Smith"
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 required
               />
-            </Form.Group>
-            <Form.Group className="mb-3" controlId="signupEmail">
-              <Form.Label>Email</Form.Label>
-              <Form.Control
-                type="email"
-                placeholder="Enter email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </Form.Group>
-            <Form.Group className="mb-4" controlId="signupPassword">
-              <Form.Label>Password</Form.Label>
-              <Form.Control
-                type="password"
-                placeholder="Enter password (min 6 characters)"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={6}
-              />
-            </Form.Group>
-            <Button variant="primary" type="submit" className="w-100" disabled={loading}>
-              {loading ? "Signing Up..." : "Sign Up"}
-            </Button>
-            <div className="text-center mt-3">
-              <span className="mb-4">Already have an account? </span>
-              <Link to="/signin" className="text-decoration-none">Sign In</Link>
             </div>
-          </Form>
-        </Card.Body>
-      </Card>
-    </Container>
+          </div>
+
+          <div className="mb-3">
+            <label className="ed-label" htmlFor="signup-email">
+              Email
+            </label>
+            <input
+              id="signup-email"
+              type="email"
+              className="ed-input"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="mb-4">
+            <label className="ed-label" htmlFor="signup-password">
+              Password (min 6 characters)
+            </label>
+            <input
+              id="signup-password"
+              type="password"
+              className="ed-input"
+              placeholder="Create a password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={6}
+            />
+          </div>
+
+          <button type="submit" className="ed-btn ed-btn-primary w-100" disabled={loading || googleLoading}>
+            {loading ? "Creating account..." : "Create account"}
+          </button>
+        </form>
+
+        <div
+          className="text-center mt-4 pt-3"
+          style={{ borderTop: "1px solid var(--border-subtle)", fontSize: "13px", color: "var(--text-secondary)" }}
+        >
+          Already have an account?{" "}
+          <Link to="/signin" style={{ color: "var(--accent)", textDecoration: "none", fontWeight: 500 }}>
+            Sign in
+          </Link>
+        </div>
+      </div>
+    </div>
   );
 }

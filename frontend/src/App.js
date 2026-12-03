@@ -1,9 +1,10 @@
 // src/App.js
 import React from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
+import { Spinner } from "react-bootstrap";
 import Dashboard from "./pages/Dashboard";
+import Transactions from "./pages/Transactions";
 import Accounts from "./pages/Accounts";
-import AddTransaction from "./pages/AddTransaction";
 import AccountDetail from "./pages/AccountDetail";
 import Planning from "./pages/Planning";
 import Recommendations from "./pages/Recommendations";
@@ -11,22 +12,43 @@ import SignIn from "./pages/SignIn";
 import SignUp from "./pages/SignUp";
 import Landing from "./pages/Landing";
 import Settings from "./pages/Settings";
-import Navbar from "./components/Navbar";
+import AppShell from "./components/AppShell";
+import TransactionDrawer from "./components/TransactionDrawer";
 import { useAuth, AuthProvider } from "./context/UserContext";
+import { ThemeProvider } from "./context/ThemeContext";
+import { TransactionDrawerProvider } from "./context/TransactionDrawerContext";
 
 function ProtectedRoute({ children }) {
-  const { user } = useAuth();
-  return user ? children : <Navigate to="/signin" />;
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh" }}>
+        <Spinner animation="border" size="sm" />
+      </div>
+    );
+  }
+
+  return user ? children : <Navigate to="/signin" replace />;
+}
+
+function PublicEntry() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh" }}>
+        <Spinner animation="border" size="sm" />
+      </div>
+    );
+  }
+  return user ? <Navigate to="/dashboard" replace /> : <Landing />;
 }
 
 function AppRoutes() {
-  const { user } = useAuth();
-
   return (
-    <div style={{ minHeight: "100vh", backgroundColor: "#1a1a1a" }}>
-      <Navbar />
+    <AppShell>
       <Routes>
-        <Route path="/" element={<Landing />} />
+        <Route path="/" element={<PublicEntry />} />
         <Route path="/signin" element={<SignIn />} />
         <Route path="/signup" element={<SignUp />} />
         <Route
@@ -38,10 +60,10 @@ function AppRoutes() {
           }
         />
         <Route
-          path="/accounts"
+          path="/transactions"
           element={
             <ProtectedRoute>
-              <Accounts />
+              <Transactions />
             </ProtectedRoute>
           }
         />
@@ -49,7 +71,15 @@ function AppRoutes() {
           path="/add"
           element={
             <ProtectedRoute>
-              <AddTransaction />
+              <Navigate to="/transactions" replace />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/accounts"
+          element={
+            <ProtectedRoute>
+              <Accounts />
             </ProtectedRoute>
           }
         />
@@ -85,17 +115,23 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </div>
+      <TransactionDrawer />
+    </AppShell>
   );
 }
 
 export default function App() {
   return (
-    <Router> {/* ✅ Router must come first for useNavigate to work */}
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
-    </Router>
+    <ThemeProvider>
+      <Router>
+        <AuthProvider>
+          <TransactionDrawerProvider>
+            <AppRoutes />
+          </TransactionDrawerProvider>
+        </AuthProvider>
+      </Router>
+    </ThemeProvider>
   );
 }
