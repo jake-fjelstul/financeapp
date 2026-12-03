@@ -4,6 +4,7 @@ import App from "./App";
 import SignIn from "./pages/SignIn";
 import { AuthProvider } from "./context/UserContext";
 import { MemoryRouter } from "react-router-dom";
+import { supabase } from "./supabaseClient";
 import { parseLocalDate, getYearMonthKey, formatLocalDate } from "./utils/dateUtils";
 import { loadBudgetsForUser, saveBudgetsForUser } from "./utils/budgetStorage";
 import { parseSpreadsheetFile, normalizeMappedRows } from "./utils/spreadsheetParser";
@@ -114,4 +115,91 @@ test("spreadsheetParser detects header below bank banner, handles split debit/cr
   expect(normalized[1].isDuplicate).toBe(false);
   expect(normalized[1].transaction.type).toBe("income");
   expect(normalized[1].transaction.category).toBe("Salary");
+});
+
+test("signing in leaves the /signin screen and does not get bounced back before profile loads", async () => {
+  if (!supabase) return;
+
+  const mockSession = {
+    access_token: "test-token",
+    user: {
+      id: "user-123",
+      email: "tester@example.com",
+      user_metadata: { first_name: "Test", last_name: "User" },
+    },
+  };
+
+  const chainable = () => {
+    const result = { data: [], error: null };
+    const api = {
+      select: () => api,
+      eq: () => api,
+      order: () => api,
+      gte: () => api,
+      lte: () => api,
+      maybeSingle: () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ data: { first_name: "Test", last_name: "User" }, error: null }), 30)
+        ),
+      then: (cb) => Promise.resolve(result).then(cb),
+    };
+    return api;
+  };
+
+  const getSessionSpy = jest.spyOn(supabase.auth, "getSession").mockResolvedValue({ data: { session: null } });
+  const getUserSpy = jest
+    .spyOn(supabase.auth, "getUser")
+    .mockResolvedValue({ data: { user: mockSession.user }, error: null });
+  const signInSpy = jest
+    .spyOn(supabase.auth, "signInWithPassword")
+    .mockResolvedValue({ data: { user: mockSession.user, session: mockSession }, error: null });
+  const invokeSpy = jest.spyOn(supabase.functions, "invoke").mockResolvedValue({ data: null, error: null });
+  const fromSpy = jest.spyOn(supabase, "from").mockImplementation(() => chainable());
+
+  window.history.pushState({}, "", "/signin");
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  let root;
+
+  try {
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<App />);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(container.textContent).toContain("Sign in to Ledger");
+
+    const emailInput = container.querySelector("#signin-email");
+    const passwordInput = container.querySelector("#signin-password");
+    const form = container.querySelector("form");
+
+    await act(async () => {
+      const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      setNativeValue.call(emailInput, "tester@example.com");
+      emailInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setNativeValue.call(passwordInput, "password123");
+      passwordInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    expect(signInSpy).toHaveBeenCalledWith({ email: "tester@example.com", password: "password123" });
+    expect(container.textContent).not.toContain("Sign in to Ledger");
+    expect(window.location.pathname).toBe("/dashboard");
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    window.history.pushState({}, "", "/");
+    getSessionSpy.mockRestore();
+    getUserSpy.mockRestore();
+    signInSpy.mockRestore();
+    invokeSpy.mockRestore();
+    fromSpy.mockRestore();
+  }
 });

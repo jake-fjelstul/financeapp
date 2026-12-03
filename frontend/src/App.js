@@ -18,39 +18,62 @@ import { useAuth, AuthProvider } from "./context/UserContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { TransactionDrawerProvider } from "./context/TransactionDrawerContext";
 
+function AuthLoadingSpinner() {
+  return (
+    <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh" }}>
+      <Spinner animation="border" size="sm" />
+    </div>
+  );
+}
+
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return (
-      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh" }}>
-        <Spinner animation="border" size="sm" />
-      </div>
-    );
+    return <AuthLoadingSpinner />;
   }
 
   return user ? children : <Navigate to="/signin" replace />;
 }
 
-function PublicEntry() {
+function PublicOnlyRoute({ children }) {
   const { user, loading } = useAuth();
+
   if (loading) {
-    return (
-      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh" }}>
-        <Spinner animation="border" size="sm" />
-      </div>
-    );
+    return <AuthLoadingSpinner />;
   }
-  return user ? <Navigate to="/dashboard" replace /> : <Landing />;
+
+  return user ? <Navigate to="/dashboard" replace /> : children;
 }
 
 function AppRoutes() {
   return (
     <AppShell>
       <Routes>
-        <Route path="/" element={<PublicEntry />} />
-        <Route path="/signin" element={<SignIn />} />
-        <Route path="/signup" element={<SignUp />} />
+        <Route
+          path="/"
+          element={
+            <PublicOnlyRoute>
+              <Landing />
+            </PublicOnlyRoute>
+          }
+        />
+        <Route
+          path="/signin"
+          element={
+            <PublicOnlyRoute>
+              <SignIn />
+            </PublicOnlyRoute>
+          }
+        />
+        <Route
+          path="/signup"
+          element={
+            <PublicOnlyRoute>
+              <SignUp />
+            </PublicOnlyRoute>
+          }
+        />
         <Route
           path="/dashboard"
           element={

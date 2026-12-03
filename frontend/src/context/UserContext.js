@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { supabase, requireSupabase, isSupabaseConfigured } from "../supabaseClient";
 
 const AuthContext = createContext();
@@ -26,43 +26,50 @@ function mapSessionUser(sessionUser, profileRow = null) {
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      setUser(null);
-      setLoading(false);
+  const loadSessionAndProfile = useCallback(async (session) => {
+    if (!session?.user) {
+      if (mountedRef.current) {
+        setUser(null);
+        setLoading(false);
+      }
       return;
     }
 
-    let mounted = true;
+    if (mountedRef.current) {
+      setUser((prev) => (prev?.id === session.user.id ? prev : mapSessionUser(session.user, null)));
+    }
 
-    const loadSessionAndProfile = async (session) => {
-      if (!session?.user) {
-        if (mounted) {
-          setUser(null);
-          setLoading(false);
-        }
-        return;
+    try {
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("first_name, last_name, avatar_url")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (mountedRef.current) {
+        setUser(mapSessionUser(session.user, profile));
       }
-
-      try {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("first_name, last_name, avatar_url")
-          .eq("id", session.user.id)
-          .maybeSingle();
-
-        if (mounted) {
-          setUser(mapSessionUser(session.user, profile));
-        }
-      } catch {
-        if (mounted) {
-          setUser(mapSessionUser(session.user, null));
-        }
-      } finally {
-        if (mounted) setLoading(false);
+    } catch {
+      if (mountedRef.current) {
+        setUser(mapSessionUser(session.user, null));
       }
-    };
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    if (!isSupabaseConfigured || !supabase) {
+      setUser(null);
+      setLoading(false);
+      return () => {
+        mountedRef.current = false;
+      };
+    }
 
     supabase.auth.getSession().then(({ data }) => {
       loadSessionAndProfile(data?.session || null);
@@ -73,10 +80,10 @@ export const AuthProvider = ({ children }) => {
     });
 
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       listener?.subscription?.unsubscribe();
     };
-  }, []);
+  }, [loadSessionAndProfile]);
 
   const login = async (email, password) => {
     const client = requireSupabase();
@@ -85,6 +92,9 @@ export const AuthProvider = ({ children }) => {
       password,
     });
     if (error) throw new Error(error.message);
+    if (data?.session) {
+      await loadSessionAndProfile(data.session);
+    }
     return data;
   };
 
@@ -114,6 +124,9 @@ export const AuthProvider = ({ children }) => {
       },
     });
     if (error) throw new Error(error.message);
+    if (data?.session) {
+      await loadSessionAndProfile(data.session);
+    }
     return data;
   };
 
